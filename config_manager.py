@@ -1,0 +1,148 @@
+import json
+import os
+import tempfile
+
+CONFIG_FILE = "config.json"
+USERS_FILE = "users.json"
+DEFAULT_MEDIA = "animacion.gif"
+
+DEFAULT_CONFIG = {
+    "twitch_channel": "",
+    "kick_chatroom_id": "",
+    "youtube_video_id": "",
+    "command_prefix": "!s",
+    "speech_format": "$user$ dijo $msg$",
+    "char_limit": 200,
+    "voice_name": "",
+    "voice_rate": 0,
+    "voice_volume": 100,
+    "enable_personality_voice": False,
+    "streamer_name": "",
+    "streamer_pronunciation": "",
+    "banned_words": [],
+    "media_path": DEFAULT_MEDIA,
+    "show_media": True,
+    "tts_enabled": True,
+    "accent_color": "#1f6aa5",
+    "theme_name": "Deep Midnight",
+    "chat_bg_path": "",
+    "custom_themes": {},
+}
+
+
+def _escribir_json_atomico(ruta_archivo: str, datos: dict) -> None:
+    carpeta = os.path.dirname(os.path.abspath(ruta_archivo)) or "."
+    os.makedirs(carpeta, exist_ok=True)
+    fd, ruta_temporal = tempfile.mkstemp(dir=carpeta, suffix=".tmp", text=True)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(datos, f, indent=4, ensure_ascii=False)
+        os.replace(ruta_temporal, ruta_archivo)
+    except Exception:
+        if os.path.exists(ruta_temporal):
+            try:
+                os.remove(ruta_temporal)
+            except OSError:
+                pass
+        raise
+
+
+def cargar_config() -> dict:
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                cargado = json.load(f)
+            if isinstance(cargado, dict):
+                merged = {**DEFAULT_CONFIG, **cargado}
+                if isinstance(cargado.get("custom_themes"), dict):
+                    merged["custom_themes"] = cargado["custom_themes"]
+                return merged
+        except Exception:
+            pass
+    return DEFAULT_CONFIG.copy()
+
+
+def guardar_config(datos: dict) -> None:
+    if not isinstance(datos, dict):
+        return
+    _escribir_json_atomico(CONFIG_FILE, datos)
+
+
+def cargar_usuarios() -> dict:
+    if os.path.exists(USERS_FILE):
+        try:
+            with open(USERS_FILE, "r", encoding="utf-8") as f:
+                cargado = json.load(f)
+            if isinstance(cargado, dict):
+                return cargado
+        except Exception:
+            pass
+    return {}
+
+
+def guardar_usuarios(datos: dict) -> None:
+    if not isinstance(datos, dict):
+        return
+    _escribir_json_atomico(USERS_FILE, datos)
+
+
+def asegurar_registro_usuario(users_data: dict, user_key: str) -> dict:
+    actual = users_data.get(user_key)
+    if not isinstance(actual, dict):
+        actual = {}
+        users_data[user_key] = actual
+    actual.setdefault("alias", "")
+    actual.setdefault("group", "Regular")
+    actual.setdefault("voice", "")
+    actual.setdefault("muted", False)
+    return actual
+
+
+def esta_usuario_muteado(users_data: dict, user_key: str) -> bool:
+    info = users_data.get(user_key)
+    if not isinstance(info, dict):
+        return False
+    return bool(info.get("muted", False))
+
+
+def alternar_mute_usuario(
+    users_data: dict,
+    user_key: str,
+    estado_forzado: bool | None = None,
+    persistir: bool = True,
+) -> bool:
+    info = asegurar_registro_usuario(users_data, user_key)
+    nuevo_estado = (not bool(info.get("muted", False))) if estado_forzado is None else bool(estado_forzado)
+    info["muted"] = nuevo_estado
+    if persistir:
+        guardar_usuarios(users_data)
+    return nuevo_estado
+
+
+def buscar_usuarios(users_data: dict, consulta: str = "") -> list[tuple[str, dict]]:
+    if not isinstance(users_data, dict):
+        return []
+
+    termino = consulta.strip().lower()
+    resultados: list[tuple[str, dict]] = []
+
+    for user_key, info in users_data.items():
+        if not isinstance(info, dict):
+            continue
+        if not termino:
+            resultados.append((user_key, info))
+            continue
+
+        alias = str(info.get("alias", "")).lower()
+        grupo = str(info.get("group", "")).lower()
+        plataforma = str(info.get("platform", "")).lower()
+
+        if (
+            termino in str(user_key).lower()
+            or termino in alias
+            or termino in grupo
+            or termino in plataforma
+        ):
+            resultados.append((user_key, info))
+
+    return resultados

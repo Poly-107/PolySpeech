@@ -679,6 +679,9 @@ class PolySpeechApp(ctk.CTk):
         self.btn_export_log.configure(fg_color=secondary_accent)
         self.btn_check_update.configure(fg_color=primary_accent)
 
+        if hasattr(self, "slider_media_speed"):
+            self.slider_media_speed.configure(progress_color=primary_accent, button_color=primary_accent)
+
         if hasattr(self, "btn_test_send"):
             self.btn_test_send.configure(fg_color=primary_accent)
 
@@ -1002,6 +1005,8 @@ class PolySpeechApp(ctk.CTk):
         self.config_data["streamer_name"] = self.entry_streamer_name.get().strip()
         self.config_data["streamer_pronunciation"] = self.entry_streamer_pron.get().strip()
         self.config_data["show_media"] = bool(self.check_show_media.get())
+        if hasattr(self, "slider_media_speed"):
+            self.config_data["media_speed"] = round(float(self.slider_media_speed.get()), 2)
         self.config_data["tts_enabled"] = bool(self.switch_tts_enable.get())
 
         self.tts.set_muted(not self.config_data["tts_enabled"])
@@ -1036,18 +1041,21 @@ class PolySpeechApp(ctk.CTk):
             if total_frames > 1:
                 self.is_animated = True
                 for frame in ImageSequence.Iterator(pil_img):
+                    duracion_ms = max(20, int(frame.info.get("duration", 100) or 100))
                     f_resized = frame.copy().convert("RGBA").resize(
                         (nuevo_ancho, nuevo_alto), Image.Resampling.LANCZOS
                     )
-                    self.media_frames.append(
-                        ctk.CTkImage(light_image=f_resized, dark_image=f_resized, size=(nuevo_ancho, nuevo_alto))
+                    ctk_img = ctk.CTkImage(
+                        light_image=f_resized, dark_image=f_resized, size=(nuevo_ancho, nuevo_alto)
                     )
+                    self.media_frames.append((ctk_img, duracion_ms))
             else:
                 self.is_animated = False
                 f_resized = pil_img.convert("RGBA").resize((nuevo_ancho, nuevo_alto), Image.Resampling.LANCZOS)
-                self.media_frames.append(
-                    ctk.CTkImage(light_image=f_resized, dark_image=f_resized, size=(nuevo_ancho, nuevo_alto))
+                ctk_img = ctk.CTkImage(
+                    light_image=f_resized, dark_image=f_resized, size=(nuevo_ancho, nuevo_alto)
                 )
+                self.media_frames.append((ctk_img, 100))
 
             self.lbl_media.configure(text="")
             self.mostrar_media()
@@ -1055,15 +1063,24 @@ class PolySpeechApp(ctk.CTk):
             self.lbl_media.configure(image=None, text=f"Error media:\n{e}")
 
     def mostrar_media(self):
+        if self.media_anim_job:
+            self.after_cancel(self.media_anim_job)
+            self.media_anim_job = None
+
         if not self.config_data.get("show_media", True):
             self.lbl_media.configure(image=None)
             return
 
         if self.media_frames:
-            self.lbl_media.configure(image=self.media_frames[self.media_frame_idx])
+            idx = self.media_frame_idx % len(self.media_frames)
+            ctk_img, duracion_ms = self.media_frames[idx]
+            self.lbl_media.configure(image=ctk_img)
+
             if self.is_animated and len(self.media_frames) > 1:
-                self.media_frame_idx = (self.media_frame_idx + 1) % len(self.media_frames)
-                self.media_anim_job = self.after(45, self.mostrar_media)
+                velocidad = max(0.25, min(3.0, float(self.config_data.get("media_speed", 1.0) or 1.0)))
+                delay = max(15, int(duracion_ms / velocidad))
+                self.media_frame_idx = (idx + 1) % len(self.media_frames)
+                self.media_anim_job = self.after(delay, self.mostrar_media)
 
     def seleccionar_media(self):
         tipos = [("Multimedia", "*.gif;*.png;*.jpg;*.jpeg;*.webp"), ("Todos", "*.*")]
@@ -1432,28 +1449,55 @@ class PolySpeechApp(ctk.CTk):
             self.check_show_media.select()
         self.check_show_media.grid(row=3, column=1, pady=5, sticky="w")
 
-        ctk.CTkLabel(frame_s, text="Tu Nombre:").grid(row=4, column=0, padx=10, pady=5, sticky="e")
+        ctk.CTkLabel(frame_s, text="Velocidad GIF:").grid(row=4, column=0, padx=10, pady=5, sticky="e")
+        frame_media_speed = ctk.CTkFrame(frame_s, fg_color="transparent")
+        frame_media_speed.grid(row=4, column=1, pady=5, sticky="w")
+
+        velocidad_inicial = max(0.25, min(3.0, float(self.config_data.get("media_speed", 1.0) or 1.0)))
+        self.lbl_media_speed_val = ctk.CTkLabel(
+            frame_media_speed, text=f"{velocidad_inicial:.2f}x", width=55, font=("Consolas", 12, "bold")
+        )
+
+        def _on_media_speed_change(valor):
+            vel = round(float(valor), 2)
+            self.lbl_media_speed_val.configure(text=f"{vel:.2f}x")
+            self.config_data["media_speed"] = vel
+            self._programar_guardado_en_caliente()
+
+        self.slider_media_speed = ctk.CTkSlider(
+            frame_media_speed,
+            from_=0.25,
+            to=3.0,
+            number_of_steps=55,
+            width=220,
+            command=_on_media_speed_change,
+        )
+        self.slider_media_speed.set(velocidad_inicial)
+        self.slider_media_speed.pack(side="left", padx=(0, 8))
+        self.lbl_media_speed_val.pack(side="left")
+
+        ctk.CTkLabel(frame_s, text="Tu Nombre:").grid(row=5, column=0, padx=10, pady=5, sticky="e")
         self.entry_streamer_name = ctk.CTkEntry(frame_s, width=220)
         self.entry_streamer_name.insert(0, self.config_data.get("streamer_name", ""))
-        self.entry_streamer_name.grid(row=4, column=1, pady=5, sticky="w")
+        self.entry_streamer_name.grid(row=5, column=1, pady=5, sticky="w")
         self.entry_streamer_name.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
-        ctk.CTkLabel(frame_s, text="Pronunciación:").grid(row=5, column=0, padx=10, pady=5, sticky="e")
+        ctk.CTkLabel(frame_s, text="Pronunciación:").grid(row=6, column=0, padx=10, pady=5, sticky="e")
         self.entry_streamer_pron = ctk.CTkEntry(frame_s, width=220)
         self.entry_streamer_pron.insert(0, self.config_data.get("streamer_pronunciation", ""))
-        self.entry_streamer_pron.grid(row=5, column=1, pady=5, sticky="w")
+        self.entry_streamer_pron.grid(row=6, column=1, pady=5, sticky="w")
         self.entry_streamer_pron.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
-        ctk.CTkLabel(frame_s, text="Formato:").grid(row=6, column=0, padx=10, pady=5, sticky="e")
+        ctk.CTkLabel(frame_s, text="Formato:").grid(row=7, column=0, padx=10, pady=5, sticky="e")
         self.entry_format = ctk.CTkEntry(frame_s, width=380)
         self.entry_format.insert(0, self.config_data["speech_format"])
-        self.entry_format.grid(row=6, column=1, pady=5, sticky="w")
+        self.entry_format.grid(row=7, column=1, pady=5, sticky="w")
         self.entry_format.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
-        ctk.CTkLabel(frame_s, text="Límite Caracteres:").grid(row=7, column=0, padx=10, pady=5, sticky="e")
+        ctk.CTkLabel(frame_s, text="Límite Caracteres:").grid(row=8, column=0, padx=10, pady=5, sticky="e")
         self.entry_limit = ctk.CTkEntry(frame_s, width=80)
         self.entry_limit.insert(0, str(self.config_data["char_limit"]))
-        self.entry_limit.grid(row=7, column=1, pady=5, sticky="w")
+        self.entry_limit.grid(row=8, column=1, pady=5, sticky="w")
         self.entry_limit.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
         frame_banned_tab = ctk.CTkFrame(self.tab_banned, fg_color="transparent")

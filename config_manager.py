@@ -5,6 +5,7 @@ import tempfile
 CONFIG_FILE = "config.json"
 USERS_FILE = "users.json"
 DEFAULT_MEDIA = "animacion.gif"
+LOGS_DIR = "logs"
 
 DEFAULT_CONFIG = {
     "twitch_channel": "",
@@ -26,8 +27,19 @@ DEFAULT_CONFIG = {
     "accent_color": "#1f6aa5",
     "theme_name": "Deep Midnight",
     "chat_bg_path": "",
+    "logs_dir": LOGS_DIR,
     "custom_themes": {},
 }
+
+
+def asegurar_carpeta_logs(config_data: dict | None = None) -> str:
+    ruta = LOGS_DIR
+    if isinstance(config_data, dict):
+        candidata = str(config_data.get("logs_dir") or "").strip()
+        if candidata:
+            ruta = candidata
+    os.makedirs(ruta, exist_ok=True)
+    return ruta
 
 
 def _escribir_json_atomico(ruta_archivo: str, datos: dict) -> None:
@@ -56,10 +68,13 @@ def cargar_config() -> dict:
                 merged = {**DEFAULT_CONFIG, **cargado}
                 if isinstance(cargado.get("custom_themes"), dict):
                     merged["custom_themes"] = cargado["custom_themes"]
+                asegurar_carpeta_logs(merged)
                 return merged
         except Exception:
             pass
-    return DEFAULT_CONFIG.copy()
+    config = DEFAULT_CONFIG.copy()
+    asegurar_carpeta_logs(config)
+    return config
 
 
 def guardar_config(datos: dict) -> None:

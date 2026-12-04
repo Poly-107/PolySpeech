@@ -1,0 +1,23 @@
+# Entornos virtuales y caché de Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Archivos generados por PyInstaller
+build/
+dist/
+*.spec
+
+# Configuración local, usuarios y logs de sesión
+config.json
+users.json
+log_*.txt
+
+# Archivos temporales y del sistema
+*.tmp
+.DS_Store
+Thumbs.db
+*.zip

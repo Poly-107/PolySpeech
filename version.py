@@ -1,0 +1,2 @@
+APP_VERSION = "0.1.0"
+GITHUB_REPO = "Poly-107/PolySpeech"

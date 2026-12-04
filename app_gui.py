@@ -2,6 +2,7 @@ import datetime
 import os
 import random
 import re
+import sys
 import threading
 import time
 import tkinter as tk
@@ -14,6 +15,8 @@ from PIL import Image, ImageSequence, ImageTk
 from chat_readers import ChatReaderManager
 import config_manager as cm
 from tts_engine import TTSEngine
+from updater import consultar_ultima_version, descargar_y_aplicar_actualizacion
+from version import APP_VERSION
 
 PLATFORM_COLORS = {
     "Twitch": "#a970ff",
@@ -101,13 +104,14 @@ class PolySpeechApp(ctk.CTk):
 
     def __init__(self):
         super().__init__()
-        self.title("PolySpeech")
+        self.title(f"PolySpeech v{APP_VERSION}")
         self.geometry("1100x840")
         ctk.set_appearance_mode("dark")
 
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
         self.config_data = cm.cargar_config()
+        self.logs_dir = cm.asegurar_carpeta_logs(self.config_data)
         self.users_data = cm.cargar_usuarios()
 
         self.all_themes = BASE_THEMES.copy()
@@ -673,6 +677,7 @@ class PolySpeechApp(ctk.CTk):
         self.btn_save_user.configure(fg_color=primary_accent)
         self.btn_personalizar.configure(fg_color=primary_accent)
         self.btn_export_log.configure(fg_color=secondary_accent)
+        self.btn_check_update.configure(fg_color=primary_accent)
 
         if hasattr(self, "btn_test_send"):
             self.btn_test_send.configure(fg_color=primary_accent)
@@ -1072,10 +1077,70 @@ class PolySpeechApp(ctk.CTk):
         contenido = self.diag_box.get("1.0", "end").strip()
         if not contenido:
             return
+        carpeta_logs = cm.asegurar_carpeta_logs(self.config_data)
         nombre_archivo = f"log_{datetime.datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.txt"
-        with open(nombre_archivo, "w", encoding="utf-8") as f:
+        ruta_completa = os.path.join(carpeta_logs, nombre_archivo)
+        with open(ruta_completa, "w", encoding="utf-8") as f:
             f.write(contenido)
-        messagebox.showinfo("Exportar Log", f"Archivo generado:\n{nombre_archivo}")
+        messagebox.showinfo("Exportar Log", f"Archivo generado:\n{ruta_completa}")
+
+    def buscar_actualizacion(self):
+        if hasattr(self, "btn_check_update"):
+            self.btn_check_update.configure(state="disabled", text="Buscando...")
+        self.log_diagnostico("Sistema", f"Buscando actualizaciones (versión actual: {APP_VERSION})...")
+        threading.Thread(target=self._worker_buscar_actualizacion, daemon=True).start()
+
+    def _worker_buscar_actualizacion(self):
+        resultado = consultar_ultima_version()
+        self.after(0, self._mostrar_resultado_actualizacion, resultado)
+
+    def _mostrar_resultado_actualizacion(self, resultado: dict):
+        if hasattr(self, "btn_check_update"):
+            self.btn_check_update.configure(state="normal", text="Buscar Actualización")
+
+        if not resultado.get("ok"):
+            err = resultado.get("error", "Error desconocido")
+            self.log_diagnostico("Sistema", err)
+            messagebox.showinfo("Actualizaciones", err)
+            return
+
+        actual = resultado.get("version_actual")
+        remota = resultado.get("version_remota")
+
+        if not resultado.get("hay_actualizacion"):
+            msg = f"Ya tienes la última versión instalada ({actual})."
+            self.log_diagnostico("Sistema", msg)
+            messagebox.showinfo("Actualizaciones", msg)
+            return
+
+        zip_url = resultado.get("zip_url")
+        notas = resultado.get("notas") or "Sin notas adicionales."
+        if not zip_url:
+            msg = f"Hay una nueva versión disponible ({remota}, actual {actual}), pero el release aún no tiene un .zip adjunto."
+            self.log_diagnostico("Sistema", msg)
+            messagebox.showinfo("Nueva Versión", f"{msg}\n\nNotas:\n{notas}")
+            return
+
+        confirmar = messagebox.askyesno(
+            "Actualización Disponible",
+            f"Versión actual: {actual}\nNueva versión: {remota}\n\n¿Deseas descargar e instalar ahora?\n\nNotas:\n{notas}",
+        )
+        if confirmar:
+            if hasattr(self, "btn_check_update"):
+                self.btn_check_update.configure(state="disabled", text="Actualizando...")
+            threading.Thread(target=self._worker_aplicar_actualizacion, args=(zip_url,), daemon=True).start()
+
+    def _worker_aplicar_actualizacion(self, zip_url: str):
+        ok, mensaje = descargar_y_aplicar_actualizacion(zip_url, log_func=self.log_diagnostico)
+        self.after(0, self._tras_aplicar_actualizacion, ok, mensaje)
+
+    def _tras_aplicar_actualizacion(self, ok: bool, mensaje: str):
+        if hasattr(self, "btn_check_update"):
+            self.btn_check_update.configure(state="normal", text="Buscar Actualización")
+        self.log_diagnostico("Sistema", mensaje)
+        messagebox.showinfo("Actualización", mensaje)
+        if ok and getattr(sys, "frozen", False):
+            self._on_close()
 
     def crear_interfaz(self):
         self.tabview = ctk.CTkTabview(self)
@@ -1419,6 +1484,11 @@ class PolySpeechApp(ctk.CTk):
         )
         self.btn_export_log = ctk.CTkButton(f_tdiag, text="Exportar Log (.txt)", command=self.exportar_log)
         self.btn_export_log.pack(side="right", padx=5)
+
+        self.btn_check_update = ctk.CTkButton(
+            f_tdiag, text="Buscar Actualización", command=self.buscar_actualizacion
+        )
+        self.btn_check_update.pack(side="right", padx=5)
 
         self.diag_box = ctk.CTkTextbox(self.tab_diag, height=520, font=("Consolas", 11))
         self.diag_box.pack(fill="both", expand=True, padx=10, pady=5)

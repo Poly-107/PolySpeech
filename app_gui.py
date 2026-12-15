@@ -17,6 +17,7 @@ import config_manager as cm
 from tts_engine import TTSEngine
 from updater import consultar_ultima_version, descargar_y_aplicar_actualizacion
 from version import APP_VERSION
+from web_server import DEFAULT_WEB_PORT, LocalChatWebServer
 
 PLATFORM_COLORS = {
     "Twitch": "#a970ff",
@@ -127,6 +128,8 @@ class PolySpeechApp(ctk.CTk):
         self.theme_window = None
         self.user_spam_tracker = {}
         self._hot_save_job = None
+        self._remote_url_visible = False
+        self._remote_token_visible = False
 
         self.media_frames = []
         self.media_frame_idx = 0
@@ -148,6 +151,11 @@ class PolySpeechApp(ctk.CTk):
         self.tts = TTSEngine(log_func=self.log_diagnostico)
         self.tts.set_muted(not self.config_data.get("tts_enabled", True))
 
+        self.web_server = LocalChatWebServer(
+            port=self.config_data.get("web_port", DEFAULT_WEB_PORT),
+            log_func=self.log_diagnostico,
+        )
+
         self.readers = ChatReaderManager(
             mensaje_callback=self.procesar_mensaje,
             log_callback=self.log_diagnostico,
@@ -157,12 +165,25 @@ class PolySpeechApp(ctk.CTk):
         self.aplicar_tema_global(self.current_theme_name)
         self.cargar_media(self.config_data.get("media_path", cm.DEFAULT_MEDIA))
         self.cargar_chat_bg(self.config_data.get("chat_bg_path", ""))
+        self.log_diagnostico("Sistema", f"PolySpeech v{APP_VERSION} iniciado.")
+        if self.config_data.get("remote_chat_enabled", False):
+            self.web_server.start()
+        self._refrescar_estado_remoto()
 
         threading.Thread(target=self.tts.worker_loop, daemon=True).start()
 
     def _on_close(self):
+        if self._hot_save_job is not None:
+            try:
+                self.after_cancel(self._hot_save_job)
+            except Exception:
+                pass
+            self._hot_save_job = None
+        self.guardar_config(silencioso=True)
         if self.readers.running:
             self.readers.stop()
+        if hasattr(self, "web_server") and self.web_server.running:
+            self.web_server.stop()
         self.destroy()
 
     def _on_canvas_mousewheel(self, event):
@@ -198,6 +219,67 @@ class PolySpeechApp(ctk.CTk):
             self.log_diagnostico("Sistema", "Texto copiado al portapapeles.")
         except Exception as e:
             self.log_diagnostico("Error", f"No se pudo copiar al portapapeles: {e}")
+
+    def _toggle_remote_server(self):
+        if not hasattr(self, "switch_remote_server"):
+            return
+        activo = bool(self.switch_remote_server.get())
+        self.config_data["remote_chat_enabled"] = activo
+        cm.guardar_config(self.config_data)
+        if activo:
+            self.web_server.start()
+        else:
+            self.web_server.stop()
+        self._refrescar_estado_remoto()
+
+    def _toggle_remote_url_visibility(self):
+        self._remote_url_visible = not self._remote_url_visible
+        self._refrescar_estado_remoto()
+
+    def _copiar_url_remota(self):
+        if not self.web_server.running:
+            messagebox.showwarning("Chat Remoto", "El servidor de chat remoto está detenido.")
+            return
+        self._copiar_al_portapapeles(self.web_server.get_url())
+
+    def _toggle_remote_token_visibility(self):
+        self._remote_token_visible = not self._remote_token_visible
+        self._refrescar_estado_remoto()
+
+    def _copiar_token_remoto(self):
+        token = self.web_server.get_token() if hasattr(self.web_server, "get_token") else ""
+        if not self.web_server.running or not token:
+            messagebox.showwarning("Chat Remoto", "El servidor de chat remoto está detenido.")
+            return
+        self._copiar_al_portapapeles(token)
+
+    def _refrescar_estado_remoto(self):
+        if not hasattr(self, "lbl_remote_status"):
+            return
+        if self.web_server.running:
+            token = self.web_server.get_token() if hasattr(self.web_server, "get_token") else ""
+            self.lbl_remote_status.configure(text="Estado: Activo", text_color="#53fc18")
+            if self._remote_url_visible:
+                self.lbl_remote_url.configure(text=self.web_server.get_url())
+                self.btn_toggle_remote_url.configure(text="Ocultar URL")
+            else:
+                self.lbl_remote_url.configure(text="••••••••••••••••••••••")
+                self.btn_toggle_remote_url.configure(text="Mostrar URL")
+
+            if hasattr(self, "lbl_remote_token"):
+                if self._remote_token_visible and token:
+                    self.lbl_remote_token.configure(text=token)
+                    self.btn_toggle_remote_token.configure(text="Ocultar Token")
+                else:
+                    self.lbl_remote_token.configure(text="••••••" if token else "No disponible")
+                    self.btn_toggle_remote_token.configure(text="Mostrar Token")
+        else:
+            self.lbl_remote_status.configure(text="Estado: Detenido", text_color="#ff5555")
+            self.lbl_remote_url.configure(text="No disponible")
+            self.btn_toggle_remote_url.configure(text="Mostrar URL")
+            if hasattr(self, "lbl_remote_token"):
+                self.lbl_remote_token.configure(text="No disponible")
+                self.btn_toggle_remote_token.configure(text="Mostrar Token")
 
     def _extraer_urls(self, texto):
         if not texto:
@@ -489,6 +571,8 @@ class PolySpeechApp(ctk.CTk):
         self.chat_messages.append((origen, usuario, mensaje))
         if len(self.chat_messages) > 100:
             self.chat_messages.pop(0)
+        if hasattr(self, "web_server") and self.web_server.running:
+            self.web_server.add_message(origen, usuario, mensaje)
         self.sel_anchor = None
         self.sel_cursor = None
         self.redibujar_chat_canvas()
@@ -678,6 +762,14 @@ class PolySpeechApp(ctk.CTk):
         self.btn_personalizar.configure(fg_color=primary_accent)
         self.btn_export_log.configure(fg_color=secondary_accent)
         self.btn_check_update.configure(fg_color=primary_accent)
+        if hasattr(self, "btn_copy_remote_url"):
+            self.btn_copy_remote_url.configure(fg_color=primary_accent)
+        if hasattr(self, "btn_toggle_remote_url"):
+            self.btn_toggle_remote_url.configure(fg_color=secondary_accent)
+        if hasattr(self, "btn_copy_remote_token"):
+            self.btn_copy_remote_token.configure(fg_color=primary_accent)
+        if hasattr(self, "btn_toggle_remote_token"):
+            self.btn_toggle_remote_token.configure(fg_color=secondary_accent)
 
         if hasattr(self, "slider_media_speed"):
             self.slider_media_speed.configure(progress_color=primary_accent, button_color=primary_accent)
@@ -812,7 +904,7 @@ class PolySpeechApp(ctk.CTk):
 
     def procesar_mensaje(self, origen, usuario, mensaje):
         mensaje_limpio = mensaje.strip()
-        prefix = self.config_data.get("command_prefix", "!s").strip().lower()
+        prefix = str(self.config_data.get("command_prefix", "!s") or "!s").strip().lower()
 
         self.log_diagnostico("Mensaje Recibido", f"[{origen}] {usuario}: '{mensaje_limpio}'")
 
@@ -921,12 +1013,15 @@ class PolySpeechApp(ctk.CTk):
                 self.log_diagnostico("Sistema", f"Mensaje filtrado por palabra prohibida: '{banned}'")
                 return
 
-        limit = self.config_data.get("char_limit", 200)
+        try:
+            limit = max(1, int(self.config_data.get("char_limit", 200)))
+        except (TypeError, ValueError):
+            limit = 200
         if len(contenido) > limit:
             contenido = contenido[:limit] + "..."
 
-        st_name = self.config_data.get("streamer_name")
-        st_pron = self.config_data.get("streamer_pronunciation")
+        st_name = str(self.config_data.get("streamer_name") or "").strip()
+        st_pron = str(self.config_data.get("streamer_pronunciation") or "").strip()
         if st_name and st_pron:
             patron_st = re.compile(re.escape(st_name), re.IGNORECASE)
             contenido = patron_st.sub(st_pron, contenido)
@@ -941,7 +1036,7 @@ class PolySpeechApp(ctk.CTk):
         rate = u_data.get("rate", self.config_data.get("voice_rate", 0))
         vol = u_data.get("volume", self.config_data.get("voice_volume", 100))
 
-        formato = self.config_data.get("speech_format", "$user$ dijo $msg$")
+        formato = str(self.config_data.get("speech_format") or "$user$ dijo $msg$")
         if contenido and contenido_sin_link:
             frase = formato.replace("$user$", display_name).replace("$msg$", contenido)
             self.tts.encolar(frase, voz, rate, vol)
@@ -977,6 +1072,7 @@ class PolySpeechApp(ctk.CTk):
         self.log_diagnostico("TTS", f"Cola vaciada. Mensajes descartados: {count}")
 
     def _programar_guardado_en_caliente(self, *_):
+        self._sincronizar_config_en_memoria(actualizar_media=True)
         if self._hot_save_job is not None:
             try:
                 self.after_cancel(self._hot_save_job)
@@ -984,21 +1080,31 @@ class PolySpeechApp(ctk.CTk):
                 pass
         self._hot_save_job = self.after(120, lambda: self.guardar_config(silencioso=True))
 
-    def guardar_config(self, silencioso=False):
-        self._hot_save_job = None
+    def _sincronizar_config_en_memoria(self, actualizar_media=False):
         if not hasattr(self, "entry_twitch"):
             return
 
         self.config_data["twitch_channel"] = self.entry_twitch.get().strip().lower()
         self.config_data["kick_chatroom_id"] = self.entry_kick.get().strip()
         self.config_data["youtube_video_id"] = self.entry_yt.get().strip()
-        self.config_data["command_prefix"] = self.entry_prefix.get().strip() or "!s"
-        self.config_data["speech_format"] = self.entry_format.get().strip() or "$user$ dijo $msg$"
 
-        try:
-            self.config_data["char_limit"] = max(1, int(self.entry_limit.get().strip()))
-        except ValueError:
-            self.config_data["char_limit"] = 200
+        if hasattr(self, "entry_prefix"):
+            prefijo_raw = self.entry_prefix.get().strip()
+            if prefijo_raw:
+                self.config_data["command_prefix"] = prefijo_raw
+        else:
+            self.config_data["command_prefix"] = str(self.config_data.get("command_prefix") or "!s").strip() or "!s"
+
+        formato_raw = self.entry_format.get()
+        if formato_raw.strip():
+            self.config_data["speech_format"] = formato_raw.strip()
+
+        limite_raw = self.entry_limit.get().strip()
+        if limite_raw:
+            try:
+                self.config_data["char_limit"] = max(1, int(limite_raw))
+            except ValueError:
+                pass
 
         self.config_data["voice_name"] = self.combo_voices.get()
         self.config_data["enable_personality_voice"] = bool(self.check_personality.get())
@@ -1008,8 +1114,26 @@ class PolySpeechApp(ctk.CTk):
         if hasattr(self, "slider_media_speed"):
             self.config_data["media_speed"] = round(float(self.slider_media_speed.get()), 2)
         self.config_data["tts_enabled"] = bool(self.switch_tts_enable.get())
-
         self.tts.set_muted(not self.config_data["tts_enabled"])
+
+        if actualizar_media:
+            self.mostrar_media()
+
+    def guardar_config(self, silencioso=False):
+        self._hot_save_job = None
+        if not hasattr(self, "entry_twitch"):
+            return
+
+        self._sincronizar_config_en_memoria(actualizar_media=False)
+        if hasattr(self, "entry_prefix") and not self.entry_prefix.get().strip():
+            self.config_data["command_prefix"] = "!s"
+        elif not str(self.config_data.get("command_prefix") or "").strip():
+            self.config_data["command_prefix"] = "!s"
+        if not self.entry_format.get().strip():
+            self.config_data["speech_format"] = "$user$ dijo $msg$"
+        if not self.entry_limit.get().strip():
+            self.config_data["char_limit"] = 200
+
         cm.guardar_config(self.config_data)
         self.mostrar_media()
 
@@ -1167,6 +1291,7 @@ class PolySpeechApp(ctk.CTk):
         self.tab_connections = self.tabview.add("Conexiones")
         self.tab_users = self.tabview.add("Usuarios & Grupos")
         self.tab_settings = self.tabview.add("Formato & Personalización")
+        self.tab_remote = self.tabview.add("Chat Remoto")
         self.tab_banned = self.tabview.add("Moderación")
         self.tab_diag = self.tabview.add("Diagnóstico & Logs")
 
@@ -1270,7 +1395,7 @@ class PolySpeechApp(ctk.CTk):
             row=1, column=0, padx=15, pady=8, sticky="e"
         )
         self.entry_twitch = ctk.CTkEntry(frame_conn_box, width=280)
-        self.entry_twitch.insert(0, self.config_data["twitch_channel"])
+        self.entry_twitch.insert(0, self.config_data.get("twitch_channel", ""))
         self.entry_twitch.grid(row=1, column=1, pady=8, sticky="w")
         self.entry_twitch.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
@@ -1278,23 +1403,21 @@ class PolySpeechApp(ctk.CTk):
             row=2, column=0, padx=15, pady=8, sticky="e"
         )
         self.entry_kick = ctk.CTkEntry(frame_conn_box, width=280)
-        self.entry_kick.insert(0, self.config_data["kick_chatroom_id"])
+        self.entry_kick.insert(0, self.config_data.get("kick_chatroom_id", ""))
         self.entry_kick.grid(row=2, column=1, pady=8, sticky="w")
         self.entry_kick.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
-        ctk.CTkLabel(frame_conn_box, text="YouTube Video ID:", text_color=PLATFORM_COLORS["YouTube"]).grid(
+        ctk.CTkLabel(frame_conn_box, text="YouTube @ o URL:", text_color=PLATFORM_COLORS["YouTube"]).grid(
             row=3, column=0, padx=15, pady=8, sticky="e"
         )
-        self.entry_yt = ctk.CTkEntry(frame_conn_box, width=280)
-        self.entry_yt.insert(0, self.config_data["youtube_video_id"])
+        self.entry_yt = ctk.CTkEntry(
+            frame_conn_box,
+            width=280,
+            placeholder_text="@canal, URL del directo o Video ID",
+        )
+        self.entry_yt.insert(0, self.config_data.get("youtube_video_id", ""))
         self.entry_yt.grid(row=3, column=1, pady=8, sticky="w")
         self.entry_yt.bind("<KeyRelease>", self._programar_guardado_en_caliente)
-
-        ctk.CTkLabel(frame_conn_box, text="Prefijo:").grid(row=4, column=0, padx=15, pady=8, sticky="e")
-        self.entry_prefix = ctk.CTkEntry(frame_conn_box, width=120)
-        self.entry_prefix.insert(0, self.config_data["command_prefix"])
-        self.entry_prefix.grid(row=4, column=1, pady=8, sticky="w")
-        self.entry_prefix.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
         self.btn_save_conn = ctk.CTkButton(
             frame_conn_box, text="Guardar Conexiones", command=lambda: self.guardar_config(silencioso=False)
@@ -1423,7 +1546,7 @@ class PolySpeechApp(ctk.CTk):
             frame_s,
             values=self.tts.voice_names,
             width=380,
-            command=lambda _: self.guardar_config(silencioso=True),
+            command=self._programar_guardado_en_caliente,
         )
         if self.config_data.get("voice_name") in self.tts.voice_names:
             self.combo_voices.set(self.config_data["voice_name"])
@@ -1434,7 +1557,7 @@ class PolySpeechApp(ctk.CTk):
         self.check_personality = ctk.CTkCheckBox(
             frame_s,
             text="Personality Voice (Asigna voz aleatoria a espectadores nuevos)",
-            command=lambda: self.guardar_config(silencioso=True),
+            command=self._programar_guardado_en_caliente,
         )
         if self.config_data.get("enable_personality_voice"):
             self.check_personality.select()
@@ -1443,7 +1566,7 @@ class PolySpeechApp(ctk.CTk):
         self.check_show_media = ctk.CTkCheckBox(
             frame_s,
             text="Mostrar imagen / GIF en panel derecho",
-            command=lambda: self.guardar_config(silencioso=True),
+            command=self._programar_guardado_en_caliente,
         )
         if self.config_data.get("show_media", True):
             self.check_show_media.select()
@@ -1490,15 +1613,79 @@ class PolySpeechApp(ctk.CTk):
 
         ctk.CTkLabel(frame_s, text="Formato:").grid(row=7, column=0, padx=10, pady=5, sticky="e")
         self.entry_format = ctk.CTkEntry(frame_s, width=380)
-        self.entry_format.insert(0, self.config_data["speech_format"])
+        self.entry_format.insert(0, self.config_data.get("speech_format", "$user$ dijo $msg$"))
         self.entry_format.grid(row=7, column=1, pady=5, sticky="w")
         self.entry_format.bind("<KeyRelease>", self._programar_guardado_en_caliente)
 
         ctk.CTkLabel(frame_s, text="Límite Caracteres:").grid(row=8, column=0, padx=10, pady=5, sticky="e")
         self.entry_limit = ctk.CTkEntry(frame_s, width=80)
-        self.entry_limit.insert(0, str(self.config_data["char_limit"]))
+        self.entry_limit.insert(0, str(self.config_data.get("char_limit", 200)))
         self.entry_limit.grid(row=8, column=1, pady=5, sticky="w")
         self.entry_limit.bind("<KeyRelease>", self._programar_guardado_en_caliente)
+
+        frame_remote_box = ctk.CTkFrame(self.tab_remote)
+        frame_remote_box.pack(fill="x", padx=15, pady=15)
+
+        ctk.CTkLabel(frame_remote_box, text="Acceso desde Red Local", font=("Arial", 15, "bold")).grid(
+            row=0, column=0, columnspan=3, pady=(10, 4), padx=15, sticky="w"
+        )
+        ctk.CTkLabel(
+            frame_remote_box,
+            text="Abre el chat en otro dispositivo de tu misma red. La dirección y el token permanecen ocultos por defecto.",
+            text_color="#9aa0a6",
+        ).grid(row=1, column=0, columnspan=3, pady=(0, 10), padx=15, sticky="w")
+
+        self.switch_remote_server = ctk.CTkSwitch(
+            frame_remote_box, text="Servidor Remoto Activo", command=self._toggle_remote_server
+        )
+        if self.config_data.get("remote_chat_enabled", False):
+            self.switch_remote_server.select()
+        else:
+            self.switch_remote_server.deselect()
+        self.switch_remote_server.grid(row=2, column=0, padx=15, pady=8, sticky="w")
+
+        self.lbl_remote_status = ctk.CTkLabel(
+            frame_remote_box, text="Estado: Detenido", font=("Consolas", 12, "bold")
+        )
+        self.lbl_remote_status.grid(row=2, column=1, padx=15, pady=8, sticky="w")
+
+        ctk.CTkLabel(frame_remote_box, text="Dirección Local:").grid(row=3, column=0, padx=15, pady=8, sticky="e")
+        self.lbl_remote_url = ctk.CTkLabel(
+            frame_remote_box, text="••••••••••••••••••••••", font=("Consolas", 12, "bold")
+        )
+        self.lbl_remote_url.grid(row=3, column=1, padx=15, pady=8, sticky="w")
+
+        frame_remote_btns = ctk.CTkFrame(frame_remote_box, fg_color="transparent")
+        frame_remote_btns.grid(row=3, column=2, padx=15, pady=8, sticky="e")
+
+        self.btn_toggle_remote_url = ctk.CTkButton(
+            frame_remote_btns, text="Mostrar URL", width=115, command=self._toggle_remote_url_visibility
+        )
+        self.btn_toggle_remote_url.pack(side="left", padx=(0, 6))
+
+        self.btn_copy_remote_url = ctk.CTkButton(
+            frame_remote_btns, text="Copiar URL", width=115, command=self._copiar_url_remota
+        )
+        self.btn_copy_remote_url.pack(side="left")
+
+        ctk.CTkLabel(frame_remote_box, text="Token:").grid(row=4, column=0, padx=15, pady=8, sticky="e")
+        self.lbl_remote_token = ctk.CTkLabel(
+            frame_remote_box, text="No disponible", font=("Consolas", 12, "bold")
+        )
+        self.lbl_remote_token.grid(row=4, column=1, padx=15, pady=8, sticky="w")
+
+        frame_token_btns = ctk.CTkFrame(frame_remote_box, fg_color="transparent")
+        frame_token_btns.grid(row=4, column=2, padx=15, pady=8, sticky="e")
+
+        self.btn_toggle_remote_token = ctk.CTkButton(
+            frame_token_btns, text="Mostrar Token", width=115, command=self._toggle_remote_token_visibility
+        )
+        self.btn_toggle_remote_token.pack(side="left", padx=(0, 6))
+
+        self.btn_copy_remote_token = ctk.CTkButton(
+            frame_token_btns, text="Copiar Token", width=115, command=self._copiar_token_remoto
+        )
+        self.btn_copy_remote_token.pack(side="left")
 
         frame_banned_tab = ctk.CTkFrame(self.tab_banned, fg_color="transparent")
         frame_banned_tab.pack(fill="both", expand=True, padx=10, pady=10)

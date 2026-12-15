@@ -8,17 +8,9 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from version import APP_VERSION, GITHUB_REPO
+from version import APP_VERSION, GITHUB_REPO, hay_actualizacion_disponible
 
 EXCLUIDOS_ACTUALIZACION = {"config.json", "users.json", "logs"}
-
-
-def _parsear_version(tag_str: str) -> tuple[int, ...]:
-    limpio = re.sub(r"^[vV]", "", str(tag_str or "").strip())
-    numeros = re.findall(r"\d+", limpio)
-    if not numeros:
-        return (0, 0, 0)
-    return tuple(int(n) for n in numeros)
 
 
 def obtener_directorio_app() -> str:
@@ -73,8 +65,6 @@ def consultar_ultima_version() -> dict:
 
     tag_name = str(data.get("tag_name") or "").strip()
     version_remota = re.sub(r"^[vV]", "", tag_name)
-    v_actual = _parsear_version(APP_VERSION)
-    v_remota = _parsear_version(version_remota)
 
     zip_url = None
     for asset in data.get("assets", []):
@@ -85,7 +75,7 @@ def consultar_ultima_version() -> dict:
 
     return {
         "ok": True,
-        "hay_actualizacion": v_remota > v_actual,
+        "hay_actualizacion": hay_actualizacion_disponible(APP_VERSION, version_remota),
         "version_actual": APP_VERSION,
         "version_remota": version_remota or tag_name,
         "zip_url": zip_url,

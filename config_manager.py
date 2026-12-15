@@ -1,11 +1,27 @@
 import json
 import os
+import sys
 import tempfile
+import time
 
-CONFIG_FILE = "config.json"
-USERS_FILE = "users.json"
 DEFAULT_MEDIA = "animacion.gif"
 LOGS_DIR = "logs"
+
+
+def _directorio_base() -> str:
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _resolver_ruta(ruta: str) -> str:
+    if os.path.isabs(ruta):
+        return ruta
+    return os.path.join(_directorio_base(), ruta)
+
+
+CONFIG_FILE = _resolver_ruta("config.json")
+USERS_FILE = _resolver_ruta("users.json")
 
 DEFAULT_CONFIG = {
     "twitch_channel": "",
@@ -38,18 +54,34 @@ def asegurar_carpeta_logs(config_data: dict | None = None) -> str:
         candidata = str(config_data.get("logs_dir") or "").strip()
         if candidata:
             ruta = candidata
-    os.makedirs(ruta, exist_ok=True)
-    return ruta
+    ruta_resuelta = _resolver_ruta(ruta)
+    os.makedirs(ruta_resuelta, exist_ok=True)
+    return ruta_resuelta
+
+
+def _reemplazar_con_reintentos(ruta_temporal: str, ruta_archivo: str, intentos: int = 6, espera: float = 0.15) -> None:
+    ultimo_error: Exception | None = None
+    for intento in range(intentos):
+        try:
+            os.replace(ruta_temporal, ruta_archivo)
+            return
+        except PermissionError as e:
+            ultimo_error = e
+            if intento < intentos - 1:
+                time.sleep(espera * (intento + 1))
+    if ultimo_error is not None:
+        raise ultimo_error
 
 
 def _escribir_json_atomico(ruta_archivo: str, datos: dict) -> None:
-    carpeta = os.path.dirname(os.path.abspath(ruta_archivo)) or "."
+    ruta_final = _resolver_ruta(ruta_archivo)
+    carpeta = os.path.dirname(os.path.abspath(ruta_final)) or "."
     os.makedirs(carpeta, exist_ok=True)
     fd, ruta_temporal = tempfile.mkstemp(dir=carpeta, suffix=".tmp", text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(datos, f, indent=4, ensure_ascii=False)
-        os.replace(ruta_temporal, ruta_archivo)
+        _reemplazar_con_reintentos(ruta_temporal, ruta_final)
     except Exception:
         if os.path.exists(ruta_temporal):
             try:

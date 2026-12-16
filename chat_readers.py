@@ -59,6 +59,7 @@ class ChatReaderManager:
         self.running = False
         self.current_config = {}
         self._stop_event = threading.Event()
+        self._manual_stop_event = threading.Event()
 
         self.twitch_socket = None
         self.kick_ws = None
@@ -70,9 +71,11 @@ class ChatReaderManager:
     def start(self, config):
         if self.running:
             return
+        self._manual_stop_event.clear()
         self._stop_event.clear()
         self.running = True
-        self.current_config = dict(config or {})
+        if config:
+            self.current_config = dict(config)
 
         twitch_channel = str(self.current_config.get("twitch_channel") or "").strip().lower()
         if twitch_channel:
@@ -99,6 +102,7 @@ class ChatReaderManager:
             ).start()
 
     def stop(self):
+        self._manual_stop_event.set()
         self.running = False
         self._stop_event.set()
         self._cerrar_sockets()
@@ -130,7 +134,7 @@ class ChatReaderManager:
             self.yt_chat = None
 
     def _solicitar_reinicio_global(self, origen, razon="Desconexión"):
-        if not self.running or self._stop_event.is_set():
+        if not self.running or self._manual_stop_event.is_set():
             return
 
         with self._restarting_lock:
@@ -143,12 +147,14 @@ class ChatReaderManager:
             self.running = False
             self._stop_event.set()
             self._cerrar_sockets()
+            cfg_snapshot = dict(self.current_config)
 
             def tarea_reinicio():
-                time.sleep(3)
-                if not self._stop_event.is_set():
+                if self._manual_stop_event.wait(3):
+                    return
+                if not self._manual_stop_event.is_set() and not self.running:
                     self.log("Sistema", "Relanzando lectores de chat sincronizados...")
-                    self.start(self.current_config)
+                    self.start(cfg_snapshot)
 
             threading.Thread(target=tarea_reinicio, daemon=True).start()
 
@@ -186,11 +192,11 @@ class ChatReaderManager:
                     if match:
                         self.on_message("Twitch", match.group(1), match.group(2).strip())
 
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self._solicitar_reinicio_global("Twitch", "Socket cerrado inesperadamente")
 
         except Exception as e:
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self.log("Error", f"Twitch: {e}")
                 self._solicitar_reinicio_global("Twitch", str(e))
         finally:
@@ -258,12 +264,12 @@ class ChatReaderManager:
                 self.log("Error", f"Kick Parse: {e}")
 
         def on_error(ws, error):
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self.log("Error", f"Kick Socket: {error}")
                 self._solicitar_reinicio_global("Kick", str(error))
 
         def on_close(ws, close_status_code, close_msg):
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self._solicitar_reinicio_global("Kick", "WebSocket cerrado")
 
         try:
@@ -277,7 +283,7 @@ class ChatReaderManager:
             self.kick_ws = ws_app
             ws_app.run_forever()
         except Exception as e:
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self._solicitar_reinicio_global("Kick", str(e))
         finally:
             if self.kick_ws is ws_app:
@@ -325,11 +331,11 @@ class ChatReaderManager:
                 primer_ciclo = False
                 self._stop_event.wait(1.0)
 
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self._solicitar_reinicio_global("YouTube", "Sesión de chat finalizada o caída")
 
         except Exception as e:
-            if self.running and not self._stop_event.is_set():
+            if self.running and not self._stop_event.is_set() and not self._manual_stop_event.is_set():
                 self.log("Error", f"YouTube: {e}")
                 self._solicitar_reinicio_global("YouTube", str(e))
         finally:
